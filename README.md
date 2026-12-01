@@ -15,10 +15,10 @@ Download it here: https://sdrplay.com/hardware-api/
 Pick your operating system and install version 3.15. Run the installer, then
 come back.
 
-## Install SDRPlayFMDemo
+## Install SDRPlayFMDemo 
 
 ```bash
-pip3 install numpy sounddevice  
+pip3 install numpy sounddevice scipy  
 ```
 
 ## Quick Start
