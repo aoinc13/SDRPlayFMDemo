@@ -1,2 +1,28 @@
 # SDRPlayFMDemo
 A simple python program to debug SDRPlayAPI issues
+
+## What you need
+
+- An SDRplay radio (RSP1, RSP1A, RSP1B, RSP2, RSPduo, RSPdx, or RSPdxR2)
+- An antenna connected to it
+- SDRplay API 3.15 installed
+- Python 3.10 or newer
+
+## Install the SDRplay API first
+
+Download it here: https://www.sdrplay.com/api/
+
+Pick your operating system and install version 3.15. Run the installer, then
+come back.
+
+## Install SDRPlayFMDemo
+
+```bash
+pip3 install numpy sounddevice  
+```
+
+## Quick Start
+
+```
+python3 rsp1b_fm_demo.py --minimal --debug --freq 105.1e6 --seconds 3600
+```
