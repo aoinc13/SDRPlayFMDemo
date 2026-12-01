@@ -3,14 +3,15 @@
 Minimal FM receiver demo for an SDRplay RSP1B, talking to the SDRplay API
 (libsdrplay_api) directly through ctypes. No SoapySDR, no SDR++.
 
-Purpose: run ~5 minutes (or longer) and report USB/streaming health once per second
+Purpose: run ~5 minutes and report USB/streaming health once per second
 (sample rate, dropped samples, stalls, API events) so you can compare against
 what SDR++ shows.
 
 Requires SDRplay API. https://sdrplay.com/hardware-api/
 
-Install:   pip3 install numpy sounddevice        (scipy optional, adds de-emphasis)
+Install:   pip3 install numpy sounddevice scipy  (scipy optional for broadcast FM, required for --nfm)
 Run:       python3 rsp1b_fm_demo.py --freq 98.1e6 --seconds 300
+GMRS/NFM:  python3 rsp1b_fm_demo.py --nfm --freq 462.5625e6 --lna 2   (GMRS channel 1)
 No audio:  python3 rsp1b_fm_demo.py --no-audio
 API debug: python3 rsp1b_fm_demo.py --debug
 Debug w/:  python3 rsp1b_fm_demo.py --minimal --debug --freq 105.1e6 --seconds 3600
@@ -208,6 +209,59 @@ class FmDemod:
         return (d * 3.0).astype(np.float32)
 
 
+class NfmDemod:
+    """Narrowband FM (GMRS/FRS/ham/public safety): offset tuning, ~15 kHz channel filter,
+    voice band-pass (300-3000 Hz, also removes CTCSS/DCS tones) and a simple adaptive squelch."""
+
+    def __init__(self, fs, offset_hz=100e3, deviation=3e3, margin_db=8.0, d1=8, d2=5):
+        from scipy.signal import firwin
+        self.fs, self.offset, self.d1, self.d2 = fs, offset_hz, d1, d2
+        fs1 = fs / d1                                   # 250 kS/s at fs = 2 MS/s
+        self.audio_rate = int(fs1 / d2)                 # 50 kS/s
+        self.chan = firwin(255, 7.5e3, fs=fs1)          # ~15 kHz wide channel filter
+        self.voice = firwin(129, [300, 3000], pass_zero=False, fs=self.audio_rate)
+        self.zc = np.zeros(len(self.chan) - 1, np.complex64)
+        self.za = np.zeros(len(self.voice) - 1)
+        self.k = self.audio_rate / (2 * np.pi * deviation)  # rad/sample -> +-1 at full deviation
+        self.margin = margin_db
+        self.n0, self.prev = 0, np.complex64(1)
+        self.buf = np.zeros(0, np.complex64)
+        self.p = self.floor = None
+        self.warm = int(0.6 * fs)      # first 0.6 s: silent, calibrates the noise floor
+        self.skip = int(0.1 * fs)      # ignore the filter start-up transient
+        self.is_open = False
+
+    def process(self, iq):
+        self.buf = np.concatenate([self.buf, iq])
+        step = self.d1 * self.d2
+        n = (len(self.buf) // step) * step
+        if n == 0:
+            return np.zeros(0, np.float32)
+        x, self.buf = self.buf[:n], self.buf[n:]
+        ph = ((self.n0 + np.arange(n)) * (self.offset / self.fs)) % 1.0
+        x = x * np.exp(-2j * np.pi * ph).astype(np.complex64)   # move channel to 0 Hz
+        self.n0 += n
+        x = x.reshape(-1, self.d1).mean(axis=1)                 # decimate to 250 kS/s
+        x, self.zc = lfilter(self.chan, [1.0], x, zi=self.zc)   # channel filter
+        x = x[::self.d2]                                        # decimate to 50 kS/s
+        p = 10 * np.log10(np.mean(np.abs(x) ** 2) + 1e-9)       # channel power for squelch
+        if self.n0 > self.skip:
+            self.p = p if self.p is None else 0.98 * self.p + 0.02 * p
+            if self.n0 <= self.warm:                            # calibrate noise floor
+                self.floor = self.p if self.floor is None else min(self.floor, self.p)
+            else:
+                self.is_open = self.p > self.floor + self.margin
+                if not self.is_open:                            # track noise only while closed
+                    self.floor += 0.001 * (self.p - self.floor)
+        y = np.concatenate([[self.prev], x])
+        self.prev = x[-1]
+        d = np.angle(y[1:] * np.conj(y[:-1])) * self.k          # FM discriminator
+        d, self.za = lfilter(self.voice, [1.0], d, zi=self.za)  # voice band
+        if not self.is_open:                                    # squelch closed
+            d = d * 0
+        return d.astype(np.float32)
+
+
 def run_diag():
     """Runs once, on the first stall: is the RSP1B still on the USB bus, and what do the logs say?"""
     out = [f"=== stall diagnostics {time.strftime('%Y-%m-%d %H:%M:%S')} ==="]
@@ -318,6 +372,11 @@ def main():
     ap.add_argument("--lna", type=int, default=4, help="LNA state (higher = less gain)")
     ap.add_argument("--gr", type=int, default=40, help="IF gain reduction dB (20..59)")
     ap.add_argument("--no-audio", action="store_true")
+    ap.add_argument("--nfm", action="store_true",
+                    help="narrowband FM demod (GMRS etc.) instead of broadcast FM; needs scipy")
+    ap.add_argument("--offset", type=float, default=100e3,
+                    help="--nfm only: tune hardware this many Hz below --freq to dodge the "
+                         "zero-IF DC spike (default 100e3)")
     ap.add_argument("--bulk", action="store_true",
                     help="use USB bulk transfers instead of the default isochronous")
     ap.add_argument("--minimal", action="store_true",
@@ -329,6 +388,9 @@ def main():
     args = ap.parse_args()
     global MINIMAL
     MINIMAL = args.minimal
+    if args.nfm and lfilter is None:
+        print("--nfm needs scipy: pip3 install scipy")
+        return 1
 
     api = C.CDLL(args.lib)
     # Declare every signature: without argtypes ctypes passes the 64-bit device
@@ -392,7 +454,7 @@ def main():
         params.devParams.contents.fsFreq.fsHz = args.fs
         params.devParams.contents.mode = 1 if args.bulk else 0  # 0=ISOCH, 1=BULK
         ch = params.rxChannelA.contents.tunerParams
-        ch.rfFreq.rfHz = args.freq
+        ch.rfFreq.rfHz = args.freq - (args.offset if args.nfm else 0.0)  # NFM: offset tuning
         ch.bwType = BW_0_200
         ch.ifType = IF_ZERO
         ch.loMode = LO_AUTO
@@ -408,7 +470,7 @@ def main():
             if not args.no_probe:
                 run_probe(api, dev, fns)
 
-        demod = FmDemod(args.fs)
+        demod = NfmDemod(args.fs, args.offset) if args.nfm else FmDemod(args.fs)
         abuf = collections.deque()
         astream = None
         if sd is not None and not args.no_audio and not args.minimal:
@@ -434,6 +496,7 @@ def main():
 
         print(f"\nTuned {args.freq/1e6:.3f} MHz, fs={args.fs/1e6:.2f} MS/s, "
               f"running {args.seconds:.0f} s. Ctrl-C to stop.\n")
+        print(f"Demod: {'NFM (offset %.0f kHz)' % (args.offset / 1e3) if args.nfm else 'broadcast FM'}")
         print(f"USB transfer mode: {'BULK' if args.bulk else 'ISOCH (default)'}   "
               f"minimal callback: {args.minimal}\n")
         diag_started = False
