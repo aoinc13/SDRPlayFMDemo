@@ -1,4 +1,4 @@
-# SDRPlayFMDemo
+# SDRPlay FM Demo
 A simple python program to debug SDRPlayAPI issues
 
 ## What you need
