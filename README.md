@@ -10,7 +10,7 @@ A simple python program to debug SDRPlayAPI issues
 
 ## Install the SDRplay API first
 
-Download it here: https://www.sdrplay.com/api/
+Download it here: https://sdrplay.com/hardware-api/
 
 Pick your operating system and install version 3.15. Run the installer, then
 come back.
