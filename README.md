@@ -18,7 +18,9 @@ come back.
 ## Install SDRPlayFMDemo 
 
 ```bash
-pip3 install numpy sounddevice scipy  
+python3 -m venv venv
+source venv/bin/activate
+pip install numpy sounddevice scipy  
 ```
 
 ## Quick Start
