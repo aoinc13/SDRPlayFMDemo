@@ -26,5 +26,5 @@ pip install numpy sounddevice scipy
 ## Quick Start
 
 ```
-python3 rsp1b_fm_demo.py --minimal --debug --freq 105.1e6 --seconds 3600
+python3 rsp1b_fm_demo.py --debug --freq 105.1e6 --seconds 3600
 ```
