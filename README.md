@@ -1,5 +1,5 @@
 # SDRPlay FM Demo
-A simple python program to debug SDRPlayAPI issues
+A simple python program to debug SDRPlayAPI issues on a Mac.
 
 ## What you need
 
@@ -12,7 +12,7 @@ A simple python program to debug SDRPlayAPI issues
 
 Download it here: https://sdrplay.com/hardware-api/
 
-Pick your operating system and install version 3.15. Run the installer, then
+Pick your operating system (macOS) and install version 3.15. Run the installer, then
 come back.
 
 ## Install SDRPlayFMDemo 
