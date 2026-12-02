@@ -7,14 +7,11 @@ Purpose: run ~5 minutes and report USB/streaming health once per second
 (sample rate, dropped samples, stalls, API events) so you can compare against
 what SDR++ shows.
 
-Requires SDRplay API. https://sdrplay.com/hardware-api/
-
 Install:   pip3 install numpy sounddevice scipy  (scipy optional for broadcast FM, required for --nfm)
 Run:       python3 rsp1b_fm_demo.py --freq 98.1e6 --seconds 300
 GMRS/NFM:  python3 rsp1b_fm_demo.py --nfm --freq 462.5625e6 --lna 2   (GMRS channel 1)
 No audio:  python3 rsp1b_fm_demo.py --no-audio
 API debug: python3 rsp1b_fm_demo.py --debug
-Debug w/:  python3 rsp1b_fm_demo.py --minimal --debug --freq 105.1e6 --seconds 3600
 """
 import argparse
 import collections
@@ -132,6 +129,8 @@ class Stats:
         self.last_cb = time.time()
         self.next_expected = None
         self.fatal = False
+        self.q_drops = 0           # chunks dropped because the Python consumer fell behind
+        self.last_ovf_report = 0.0
         self.hung = False          # set if an API call stops responding during the probe
         self.closing = False       # set during shutdown so teardown callbacks are ignored
 
@@ -164,7 +163,10 @@ def stream_cb(xi, xq, params, num, reset, ctx):
         iq_queue.put_nowait((i + 1j * q).astype(np.complex64))
     except queue.Full:
         with stats.lock:
-            stats.events.append((now, "python-side queue overflow (host too slow)"))
+            stats.q_drops += 1
+            if now - stats.last_ovf_report > 1.0:       # report at most once per second
+                stats.last_ovf_report = now
+                stats.events.append((now, "python-side queue overflow (host too slow)"))
 
 
 def event_cb(event_id, tuner, params, ctx):
@@ -496,6 +498,16 @@ def main():
 
         print(f"\nTuned {args.freq/1e6:.3f} MHz, fs={args.fs/1e6:.2f} MS/s, "
               f"running {args.seconds:.0f} s. Ctrl-C to stop.\n")
+        # Streaming starts at Init, before demod/audio setup finishes, so the queue can fill
+        # during startup. Drop that backlog and its overflow events; they say nothing about USB.
+        while True:
+            try:
+                iq_queue.get_nowait()
+            except queue.Empty:
+                break
+        with stats.lock:
+            stats.events = [e for e in stats.events if "queue overflow" not in e[1]]
+            stats.q_drops = 0
         print(f"Demod: {'NFM (offset %.0f kHz)' % (args.offset / 1e3) if args.nfm else 'broadcast FM'}")
         print(f"USB transfer mode: {'BULK' if args.bulk else 'ISOCH (default)'}   "
               f"minimal callback: {args.minimal}\n")
@@ -558,7 +570,7 @@ def main():
     with stats.lock:
         print(f"\nSummary: {stats.samples/1e6:.1f} M samples, {stats.callbacks} callbacks, "
               f"{stats.gaps} gaps ({stats.lost_samples} samples lost), {stats.resets} resets, "
-              f"{len(stats.events)} events")
+              f"{len(stats.events)} events, {stats.q_drops} python-side queue drops")
     return 0
 
 
