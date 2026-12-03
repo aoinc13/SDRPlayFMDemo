@@ -129,6 +129,7 @@ class Stats:
         self.last_cb = time.time()
         self.next_expected = None
         self.fatal = False
+        self.gap_rows = []         # (time, lost_samples, grChanged, rfChanged, fsChanged) per gap
         self.q_drops = 0           # chunks dropped because the Python consumer fell behind
         self.last_ovf_report = 0.0
         self.hung = False          # set if an API call stops responding during the probe
@@ -152,8 +153,10 @@ def stream_cb(xi, xq, params, num, reset, ctx):
         if reset:
             stats.resets += 1
         if stats.next_expected is not None and p.firstSampleNum != stats.next_expected:
+            lost_now = (p.firstSampleNum - stats.next_expected) & 0xFFFFFFFF
             stats.gaps += 1
-            stats.lost_samples += (p.firstSampleNum - stats.next_expected) & 0xFFFFFFFF
+            stats.lost_samples += lost_now
+            stats.gap_rows.append((now, lost_now, p.grChanged, p.rfChanged, p.fsChanged))
         stats.next_expected = (p.firstSampleNum + num) & 0xFFFFFFFF
     if MINIMAL:
         return
@@ -374,6 +377,8 @@ def main():
     ap.add_argument("--lna", type=int, default=4, help="LNA state (higher = less gain)")
     ap.add_argument("--gr", type=int, default=40, help="IF gain reduction dB (20..59)")
     ap.add_argument("--no-audio", action="store_true")
+    ap.add_argument("--gap-log", metavar="FILE",
+                    help="write every sample gap and API event to this CSV (kind,time_s,value,...)")
     ap.add_argument("--nfm", action="store_true",
                     help="narrowband FM demod (GMRS etc.) instead of broadcast FM; needs scipy")
     ap.add_argument("--offset", type=float, default=100e3,
@@ -507,11 +512,16 @@ def main():
                 break
         with stats.lock:
             stats.events = [e for e in stats.events if "queue overflow" not in e[1]]
+            stats.gap_rows = []
             stats.q_drops = 0
         print(f"Demod: {'NFM (offset %.0f kHz)' % (args.offset / 1e3) if args.nfm else 'broadcast FM'}")
         print(f"USB transfer mode: {'BULK' if args.bulk else 'ISOCH (default)'}   "
               f"minimal callback: {args.minimal}\n")
         diag_started = False
+        gaplog = None
+        if args.gap_log:
+            gaplog = open(args.gap_log, "w", buffering=1)
+            gaplog.write("kind,time_s,value,grChanged,rfChanged,fsChanged\n")
         t0 = last = time.time()
         last_samples = 0
         shown_events = 0
@@ -531,12 +541,19 @@ def main():
                     new_events = stats.events[shown_events:]
                     shown_events = len(stats.events)
                     fatal = stats.fatal
+                    qd = stats.q_drops
+                    gap_rows, stats.gap_rows = stats.gap_rows, []
                 rate = (s - last_samples) / (now - last) / 1e6
                 flag = "  <-- STALL" if since > 1.0 else ""
                 print(f"t={now-t0:6.1f}s  rate={rate:5.2f} MS/s  gaps={g}  "
-                      f"lost={lost}  resets={rs}  last_cb={since:4.1f}s ago{flag}")
+                      f"lost={lost}  qdrops={qd}  resets={rs}  last_cb={since:4.1f}s ago{flag}")
                 for ts, text in new_events:
                     print(f"          EVENT @ {ts-t0:6.1f}s: {text}")
+                if gaplog:
+                    for ts, n_lost, gr, rf, fs_ in gap_rows:
+                        gaplog.write(f"gap,{ts-t0:.3f},{n_lost},{gr},{rf},{fs_}\n")
+                    for ts, text in new_events:
+                        gaplog.write(f"event,{ts-t0:.3f},{text},,,\n")
                 if since > 3.0 and not diag_started:
                     diag_started = True
                     print("          >>> stall detected; collecting USB diagnostics in background "
